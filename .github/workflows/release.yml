@@ -1,0 +1,138 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: >-
+          Version to release, e.g. 0.2.0. A leading "v" is tolerated. Bumps
+          the version, tags, and publishes. Leave empty when the workflow
+          runs from a pushed tag.
+        required: false
+        type: string
+
+permissions:
+  # git push of the release/<version> and release-manifest/<tag> branches,
+  # and gh release create/upload (creates the tag, attaches the XPI).
+  contents: write
+  # gh pr create for the update-manifest pull request.
+  pull-requests: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      # Tag pushes check out the tag's commit so the XPI is built from exactly
+      # what the tag points at. Manual dispatches, including their re-runs,
+      # check out main: a dispatch means "release what main has now", and a
+      # GitHub re-run replays the original run's commit, so checking out main
+      # there keeps a re-run after a partial failure working and covers
+      # dispatches from non-main branches.
+      - name: Check out the release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && 'main' || github.ref }}
+          fetch-depth: 0
+
+      - name: Resolve the release tag
+        env:
+          DISPATCH_VERSION: ${{ inputs.version }}
+          PUSHED_REF: ${{ github.ref_name }}
+        run: |
+          version="${DISPATCH_VERSION#v}"
+          if [ -n "$version" ]; then
+            echo "TAG=v$version" >> "$GITHUB_ENV"
+          else
+            echo "TAG=$PUSHED_REF" >> "$GITHUB_ENV"
+          fi
+
+      - name: Bump the version when dispatched with one
+        if: inputs.version != ''
+        env:
+          DISPATCH_VERSION: ${{ inputs.version }}
+        run: |
+          version="${DISPATCH_VERSION#v}"
+          # main only gets the bump once the manifest PR is merged, so a re-run
+          # after a partial failure must continue from the already pushed bump
+          # commit instead of bumping main again.
+          if git rev-parse -q --verify "refs/remotes/origin/release/$version" >/dev/null; then
+            echo "Continuing from the existing release/$version branch"
+            git checkout "origin/release/$version"
+          else
+            python3 scripts/bump_version.py "$version"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add package.json extension/manifest.json
+            git diff --cached --quiet && echo "Version already set" || {
+              git commit -m "Bump version to $version"
+              git push origin "HEAD:release/$version"
+            }
+          fi
+
+      - name: Verify the tag matches the extension manifest version
+        run: python3 scripts/release_manifest.py --check "$TAG"
+
+      - name: Build the XPI
+        run: python3 scripts/build.py
+
+      - name: Create the GitHub release with the XPI attached
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          xpi=dist/owl.xpi
+          # The published XPI must come from the commit the tag points at, so
+          # refuse to touch a release whose tag lives elsewhere.
+          if git rev-parse -q --verify "$TAG^{commit}" >/dev/null; then
+            test "$(git rev-parse "$TAG^{commit}")" = "$(git rev-parse HEAD)" || {
+              echo "$TAG already points at a different commit; refusing" >&2
+              exit 1
+            }
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            if gh release view "$TAG" --json assets --jq '.assets[].name' |
+                grep -qx "$(basename "$xpi")"; then
+              echo "Release $TAG already ships owl.xpi"
+            else
+              gh release upload "$TAG" "$xpi"
+            fi
+          else
+            gh release create "$TAG" "$xpi" --target "$(git rev-parse HEAD)" \
+              --title "$TAG" --generate-notes
+          fi
+
+      - name: List the release and rebuild the update manifest
+        run: |
+          python3 scripts/release_manifest.py "$TAG"
+          python3 scripts/update_manifest.py
+
+      - name: Commit the update manifest and open a pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          branch="release-manifest/$TAG"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+          git add scripts/releases.json docs/updates.json
+          if git diff --cached --quiet; then
+            echo "Nothing to publish"
+          else
+            git commit -m "Publish update manifest for $TAG"
+            # The branch is owned by this workflow and regenerated on every
+            # run, so a re-run replaces it; an open PR follows the new commit.
+            git push --force origin "$branch"
+            if gh pr view "$branch" >/dev/null 2>&1; then
+              echo "Pull request for $branch already open"
+            else
+              gh pr create \
+                --base main --head "$branch" \
+                --title "Publish update manifest for $TAG" \
+                --body "Merging this PR publishes the Thunderbird update manifest for $TAG: clients start updating. The release and its XPI already exist; this only switches the update path."
+            fi
+          fi

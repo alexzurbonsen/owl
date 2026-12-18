@@ -5,3 +5,5 @@ playwright-report/
 __pycache__/
 bun.lock
 LICENSE
+# Written by the release workflow; keep Prettier from reformatting it.
+scripts/releases.json

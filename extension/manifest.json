@@ -6,7 +6,8 @@
   "browser_specific_settings": {
     "gecko": {
       "id": "owl@owl.local",
-      "strict_min_version": "137.0"
+      "strict_min_version": "137.0",
+      "update_url": "https://alexzurbonsen.github.io/owl/updates.json"
     }
   },
   "permissions": ["compose", "storage"],
