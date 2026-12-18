@@ -1,7 +1,12 @@
 {
   "addons": {
     "owl@owl.local": {
-      "updates": []
+      "updates": [
+        {
+          "version": "0.2.0",
+          "update_link": "https://github.com/alexzurbonsen/owl/releases/download/v0.2.0/owl.xpi"
+        }
+      ]
     }
   }
 }
