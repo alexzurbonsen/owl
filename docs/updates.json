@@ -5,6 +5,10 @@
         {
           "version": "0.2.0",
           "update_link": "https://github.com/alexzurbonsen/owl/releases/download/v0.2.0/owl.xpi"
+        },
+        {
+          "version": "0.2.1",
+          "update_link": "https://github.com/alexzurbonsen/owl/releases/download/v0.2.1/owl.xpi"
         }
       ]
     }
